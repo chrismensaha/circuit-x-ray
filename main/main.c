@@ -15,9 +15,39 @@
 
 #include <freertos/FreeRTOS.h>
 
+#ifndef HALL_XFER_TIMEOUT_MS
+#define HALL_XFER_TIMEOUT_MS 100 
+#endif
+
+#ifndef HALL_DEVICE_REG_1
+#define HALL_DEVICE_REG_1 0x00
+#define HALL_DEVICE_REG_1_OUT 0x00
+#endif
+
+#ifndef HALL_DEVICE_REG_2
+#define HALL_DEVICE_REG_2 0x01
+#define HALL_DEVICE_REG_2_OUT 0x02
+#endif
+
+#ifndef HALL_SENSOR_REG_1
+#define HALL_SENSOR_REG_1 0x02
+#define HALL_SENSOR_REG_1_OUT 0x70
+#endif
+
+#ifndef HALL_SENSOR_REG_2
+#define HALL_SENSOR_REG_2 0x03
+#define HALL_SENSOR_REG_2_OUT 0x00
+#endif
+
+#ifndef HALL_INT_REG
+#define HALL_INT_REG 0x08
+#define HALL_INT_REG_OUT 0xA4
+#endif
+
 TaskHandle_t hall_task_t = NULL;
 i2c_master_bus_handle_t master_bus_handle = NULL;
 i2c_master_dev_handle_t master_dev_handle = NULL;
+
 enum gpio_num_t {
 	hall_intr = GPIO_NUM_5,
 	hall_serial_data = GPIO_NUM_21,
@@ -76,8 +106,6 @@ static void IRAM_ATTR hall_isr_handler(void* pvParameters){
 
 
 void app_main(void){
-
-
 	gpio_config_t EXTERNAL_LED_CONFIG = {
 		.pin_bit_mask = EXTERNAL_LED,
 		.mode = GPIO_MODE_OUTPUT,
@@ -85,8 +113,7 @@ void app_main(void){
 		.pull_down_en = GPIO_PULLDOWN_DISABLE,
 		.intr_type = GPIO_INTR_DISABLE
 	};
-	
-
+		
 	gpio_config_t HALL_INTR_CONFIG = {
 		.pin_bit_mask = HALL_INTR_MASK,
 		.mode = GPIO_MODE_INPUT,
@@ -97,8 +124,7 @@ void app_main(void){
 	
 	gpio_config(&EXTERNAL_LED_CONFIG);
 	gpio_config(&HALL_INTR_CONFIG);
-	
-
+		
 	gpio_install_isr_service(0);
 	gpio_isr_handler_add(hall_intr, hall_isr_handler, NULL);
 	
@@ -108,9 +134,8 @@ void app_main(void){
 			  2048,
 			   (void*)(uintptr_t)external_led_pin,
 			    1,
-				 NULL);
-		
-		
+				 NULL
+			 );
 	}
 	
 	i2c_master_bus_config_t master_bus_config = {	
@@ -121,12 +146,10 @@ void app_main(void){
 	    .glitch_ignore_cnt = 7,         
 	    .intr_priority  = 0                 	    
 	};
-	
-	
+		
 	if (master_bus_handle==NULL){
 		i2c_new_master_bus(&master_bus_config, &master_bus_handle);
-	}
-	
+	}	
 	
 	i2c_device_config_t device_config = {
 		.dev_addr_length = I2C_ADDR_BIT_LEN_7,       
@@ -139,8 +162,36 @@ void app_main(void){
 		i2c_master_bus_add_device(master_bus_handle, &device_config, &master_dev_handle);
 	}
 	
-	i2c_master_bus_transit();
-	xTaskCreate(xBlink, "Blink Led", 2048, (void*)(uintptr_t)external_led_pin, 1, NULL);
+	uint8_t hall_device_transmit_1[]={HALL_DEVICE_REG_1,HALL_DEVICE_REG_1_OUT};
+	i2c_master_transmit(master_dev_handle,
+		 hall_device_transmit_1,
+		  sizeof(hall_device_transmit_1),
+		  HALL_XFER_TIMEOUT_MS 
+	  );
+	  
+	uint8_t hall_device_transmit_2[]={HALL_DEVICE_REG_2,HALL_DEVICE_REG_2_OUT};
+	i2c_master_transmit(master_dev_handle,
+	 hall_device_transmit_2,
+	  sizeof(hall_device_transmit_2),
+	  HALL_XFER_TIMEOUT_MS 
+	);
+		
+	uint8_t hall_sensor_transmit_2[]={HALL_SENSOR_REG_2,HALL_SENSOR_REG_2_OUT};
+	i2c_master_transmit(master_dev_handle,
+		 hall_sensor_transmit_2,
+		  sizeof(hall_sensor_transmit_2),
+		  HALL_XFER_TIMEOUT_MS 
+	);
+	
+	uint8_t hall_int_transmit[]={HALL_INT_REG,HALL_INT_REG_OUT};
+	  i2c_master_transmit(master_dev_handle,
+	  	 hall_int_transmit,
+	  	  sizeof(hall_int_transmit),
+	  	  HALL_XFER_TIMEOUT_MS 
+	    );
+		
+	  xTaskCreate(xBlink, "Blink Led", 2048, (void*)(uintptr_t)external_led_pin, 1, NULL);
 }
 
+  
 
