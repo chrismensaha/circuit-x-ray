@@ -54,6 +54,7 @@ compile_commands.json
 # Temporary files
 *.tmp
 *.log
+
 *.bak
 *.swp
 
@@ -66,3 +67,10 @@ vcpkg_installed/
 # test output & cache
 Testing/
 .cache/
+.ccls-cache/
+
+.clangd
+.project 
+.cproject
+.settings/
+
