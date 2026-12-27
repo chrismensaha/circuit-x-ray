@@ -1,3 +1,6 @@
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <freertos/queue.h>
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/i2c_types.h"
@@ -11,9 +14,10 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdbool.h>
+#include <sys/unistd.h>
 #include <unistd.h>
 
-#include <freertos/FreeRTOS.h>
+#include <esp_log.h>
 
 #ifndef HALL_XFER_TIMEOUT_MS
 #define HALL_XFER_TIMEOUT_MS 100 
@@ -48,21 +52,21 @@ TaskHandle_t hall_task_t = NULL;
 i2c_master_bus_handle_t master_bus_handle = NULL;
 i2c_master_dev_handle_t master_dev_handle = NULL;
 
-enum gpio_num_t {
+typedef enum {
 	hall_intr = GPIO_NUM_5,
 	hall_serial_data = GPIO_NUM_21,
 	hall_serial_clk = GPIO_NUM_22,
 	external_led_pin = GPIO_NUM_25,	
 } gpio_enum_t;
 
-typedef enum uint8_t {
-	HALL_INTR_MASK = (1ULL<<hall_intr),
-	HALL_SERIAL_DATA_MASK = (1ULL<<hall_serial_data),
-	HALL_SERIAL_CLOCK_MASK = (1ULL<<hall_serial_clk),
-	EXTERNAL_LED = (1ULL<<external_led_pin),
-	HALL_I2C_BUS_MASK = HALL_SERIAL_DATA_MASK | HALL_SERIAL_CLOCK_MASK
-} config_mask_t;
 
+static const uint64_t HALL_INTR_MASK = (1ULL<<hall_intr);
+// static const uint64_t HALL_SERIAL_DATA_MASK = (1ULL<<hall_serial_data);
+// static const uint64_t HALL_SERIAL_CLOCK_MASK = (1ULL<<hall_serial_clk);
+static const uint64_t EXTERNAL_LED = (1ULL<<external_led_pin);
+// static const uint64_t HALL_I2C_BUS_MASK = HALL_SERIAL_DATA_MASK | HALL_SERIAL_CLOCK_MASK;
+
+static const char* Tag = "boot";
 
 typedef struct {
 	int16_t x,y,z;
@@ -85,14 +89,8 @@ static void xBlink(void* pvParameters){
 }
 
 static void hall_task(void* pvParameters){
-	
-	
 	for(;;){
-	
-		
-		vTaskDelay(pdMS_TO_TICKS(500));
-	
-	
+		ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
 	}
 }
 
@@ -102,10 +100,11 @@ static void IRAM_ATTR hall_isr_handler(void* pvParameters){
 		vTaskNotifyGiveFromISR(hall_task_t, &pxhigher_priority_task_woken);
 		portYIELD_FROM_ISR(pxhigher_priority_task_woken);
 	}
-};
+}
 
 
 void app_main(void){
+	
 	gpio_config_t EXTERNAL_LED_CONFIG = {
 		.pin_bit_mask = EXTERNAL_LED,
 		.mode = GPIO_MODE_OUTPUT,
@@ -121,20 +120,31 @@ void app_main(void){
 		.pull_down_en = GPIO_PULLDOWN_DISABLE,
 		.intr_type = GPIO_INTR_NEGEDGE
 	};
-	
+
 	gpio_config(&EXTERNAL_LED_CONFIG);
 	gpio_config(&HALL_INTR_CONFIG);
 		
 	gpio_install_isr_service(0);
 	gpio_isr_handler_add(hall_intr, hall_isr_handler, NULL);
 	
+	 xTaskCreatePinnedToCore(
+		xBlink,
+		 "Blink Led",
+		  2048,
+		   (void*)(uintptr_t)external_led_pin,
+		    1,
+			 NULL,
+			 0			 
+	);
+
 	if (hall_task_t == NULL){
-		xTaskCreate(xBlink,
+		xTaskCreatePinnedToCore(hall_task,
 			 "Hall Task",
-			  2048,
-			   (void*)(uintptr_t)external_led_pin,
+			  3072,
+			   NULL,
 			    1,
-				 NULL
+				 &hall_task_t,
+				 1
 			 );
 	}
 	
@@ -148,8 +158,9 @@ void app_main(void){
 	};
 		
 	if (master_bus_handle==NULL){
-		i2c_new_master_bus(&master_bus_config, &master_bus_handle);
-	}	
+		esp_err_t master_error_msg = i2c_new_master_bus(&master_bus_config, &master_bus_handle);
+		ESP_LOGI(Tag,"Hall I2C Master Status: %s (0x%x)\n", esp_err_to_name(master_error_msg), master_error_msg);
+	}
 	
 	i2c_device_config_t device_config = {
 		.dev_addr_length = I2C_ADDR_BIT_LEN_7,       
@@ -158,39 +169,122 @@ void app_main(void){
 		.scl_wait_us = 0    
 	};
 	
+	esp_err_t dev_error_msg = 0;
+	
 	if (master_dev_handle==NULL){
-		i2c_master_bus_add_device(master_bus_handle, &device_config, &master_dev_handle);
+		dev_error_msg = i2c_master_bus_add_device(
+			master_bus_handle,
+			 &device_config,
+			  &master_dev_handle
+		  );
+		ESP_LOGI(Tag,"Hall I2C Device Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);	
 	}
 	
 	uint8_t hall_device_transmit_1[]={HALL_DEVICE_REG_1,HALL_DEVICE_REG_1_OUT};
-	i2c_master_transmit(master_dev_handle,
+	uint8_t hall_write_device_1_byte={0};
+	dev_error_msg = i2c_master_transmit(master_dev_handle,
 		 hall_device_transmit_1,
-		  sizeof(hall_device_transmit_1),
+		  hall_write_device_1_byte,
 		  HALL_XFER_TIMEOUT_MS 
-	  );
-	  
-	uint8_t hall_device_transmit_2[]={HALL_DEVICE_REG_2,HALL_DEVICE_REG_2_OUT};
-	i2c_master_transmit(master_dev_handle,
-	 hall_device_transmit_2,
-	  sizeof(hall_device_transmit_2),
-	  HALL_XFER_TIMEOUT_MS 
+	 );	
+	 ESP_LOGI(Tag,"Hall I2C Device Transmit [1] Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);	
+	
+	uint8_t hall_sensor_transmit_1[]={HALL_SENSOR_REG_1,HALL_SENSOR_REG_1_OUT};
+	uint8_t hall_write_sensor_1_byte={0};
+	dev_error_msg = i2c_master_transmit(master_dev_handle,
+		 hall_sensor_transmit_1,
+		  hall_write_sensor_1_byte,
+		  HALL_XFER_TIMEOUT_MS 
 	);
-		
+	ESP_LOGI(Tag,"Hall I2C Sensor Transmit [1] Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);
+	
 	uint8_t hall_sensor_transmit_2[]={HALL_SENSOR_REG_2,HALL_SENSOR_REG_2_OUT};
-	i2c_master_transmit(master_dev_handle,
+	uint8_t hall_write_sensor_2_byte={0};
+	dev_error_msg = i2c_master_transmit(master_dev_handle,
 		 hall_sensor_transmit_2,
-		  sizeof(hall_sensor_transmit_2),
+		  hall_write_sensor_2_byte,
 		  HALL_XFER_TIMEOUT_MS 
 	);
+	ESP_LOGI(Tag,"Hall I2C Sensor Transmit [2] Receive Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);
 	
 	uint8_t hall_int_transmit[]={HALL_INT_REG,HALL_INT_REG_OUT};
-	  i2c_master_transmit(master_dev_handle,
+	uint8_t hall_write_int_byte={0};
+	  dev_error_msg = i2c_master_transmit(master_dev_handle,
 	  	 hall_int_transmit,
-	  	  sizeof(hall_int_transmit),
+	  	  hall_write_int_byte,
 	  	  HALL_XFER_TIMEOUT_MS 
-	    );
-		
-	  xTaskCreate(xBlink, "Blink Led", 2048, (void*)(uintptr_t)external_led_pin, 1, NULL);
+	  );
+	  ESP_LOGI(Tag,"Hall I2C INT Transmit Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);
+	    
+	  uint8_t hall_device_transmit_2[]={HALL_DEVICE_REG_2,HALL_DEVICE_REG_2_OUT};
+	  uint8_t hall_write_device_2_byte={0};
+	  dev_error_msg = i2c_master_transmit(master_dev_handle,
+	   hall_device_transmit_2,
+	    hall_write_device_2_byte,
+	    HALL_XFER_TIMEOUT_MS 
+	  );
+	  ESP_LOGI(Tag,"Hall I2C Device Transmit [2] Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);
+	  
+	  uint8_t hall_read_buf_device_1={0};
+	  uint8_t hall_read_device_1_byte={0};
+	  dev_error_msg = i2c_master_transmit_receive(
+		master_dev_handle,
+		hall_device_transmit_1,
+		 sizeof(hall_device_transmit_1),
+		 &hall_read_buf_device_1,
+		 hall_read_device_1_byte,
+	  	   HALL_XFER_TIMEOUT_MS
+	   );
+	   ESP_LOGI(Tag,"Hall I2C Device Transmit [1] Receive Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);
+	
+	   uint8_t hall_read_buf_sensor_1={0};
+	   uint8_t hall_read_sensor_1_byte={0};
+	dev_error_msg = i2c_master_transmit_receive(
+	master_dev_handle,
+		 hall_sensor_transmit_1,
+		  sizeof(hall_sensor_transmit_1),
+		  &hall_read_buf_sensor_1,
+		  hall_read_sensor_1_byte,
+		   HALL_XFER_TIMEOUT_MS
+	);
+	ESP_LOGI(Tag,"Hall I2C Sensor Transmit [1] Receive Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);	
+
+	uint8_t hall_read_buf_sensor_2={0};
+	uint8_t hall_read_sensor_2_byte={0};
+	dev_error_msg = i2c_master_transmit_receive(
+	master_dev_handle,
+		 hall_sensor_transmit_2,
+		  sizeof(hall_sensor_transmit_2),
+		  &hall_read_buf_sensor_2,
+		  hall_read_sensor_2_byte,
+		   HALL_XFER_TIMEOUT_MS
+	);	
+	ESP_LOGI(Tag,"Hall I2C Sensor Transmit [2] Receive Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);			 
+
+	uint8_t hall_read_buf_int={0};
+	uint8_t hall_read_int_byte={0};
+	dev_error_msg = i2c_master_transmit_receive(
+	master_dev_handle,
+		 hall_int_transmit,
+		  sizeof(hall_int_transmit),
+		  &hall_read_buf_int,
+		  hall_read_int_byte,
+		   HALL_XFER_TIMEOUT_MS
+	 );
+	 ESP_LOGI(Tag,"Hall I2C INT Transmit Receive Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);	
+	
+	 uint8_t hall_read_buf_device_2={0};
+	 uint8_t hall_read_device_2_byte={0};
+	dev_error_msg = i2c_master_transmit_receive(
+	master_dev_handle,
+		 hall_device_transmit_2,
+		  sizeof(hall_device_transmit_2),
+		  &hall_read_buf_device_2,
+		  hall_read_device_2_byte,
+		   HALL_XFER_TIMEOUT_MS
+	 );
+	 ESP_LOGI(Tag,"Hall I2C Device Transmit [2] Receive Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);	
+
 }
 
   
