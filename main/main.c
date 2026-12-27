@@ -4,6 +4,7 @@
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/i2c_types.h"
+#include "esp_err.h"
 #include "freertos/idf_additions.h"
 #include "freertos/projdefs.h"
 #include "hal/gpio_types.h"
@@ -102,9 +103,7 @@ static void IRAM_ATTR hall_isr_handler(void* pvParameters){
 	}
 }
 
-
 void app_main(void){
-	
 	gpio_config_t EXTERNAL_LED_CONFIG = {
 		.pin_bit_mask = EXTERNAL_LED,
 		.mode = GPIO_MODE_OUTPUT,
@@ -125,8 +124,7 @@ void app_main(void){
 	gpio_config(&HALL_INTR_CONFIG);
 		
 	gpio_install_isr_service(0);
-	gpio_isr_handler_add(hall_intr, hall_isr_handler, NULL);
-	
+
 	 xTaskCreatePinnedToCore(
 		xBlink,
 		 "Blink Led",
@@ -137,17 +135,6 @@ void app_main(void){
 			 0			 
 	);
 
-	if (hall_task_t == NULL){
-		xTaskCreatePinnedToCore(hall_task,
-			 "Hall Task",
-			  3072,
-			   NULL,
-			    1,
-				 &hall_task_t,
-				 1
-			 );
-	}
-	
 	i2c_master_bus_config_t master_bus_config = {	
 		.i2c_port = I2C_NUM_0,
 		.sda_io_num = hall_serial_data,
@@ -159,8 +146,14 @@ void app_main(void){
 		
 	if (master_bus_handle==NULL){
 		esp_err_t master_error_msg = i2c_new_master_bus(&master_bus_config, &master_bus_handle);
-		ESP_LOGI(Tag,"Hall I2C Master Status: %s (0x%x)\n", esp_err_to_name(master_error_msg), master_error_msg);
+		ESP_LOGI(
+			Tag,
+			"Hall I2C Master Status: %s (0x%x)",
+			 esp_err_to_name(master_error_msg),
+			  master_error_msg
+		  );
 	}
+	else{return;}
 	
 	i2c_device_config_t device_config = {
 		.dev_addr_length = I2C_ADDR_BIT_LEN_7,       
@@ -169,123 +162,234 @@ void app_main(void){
 		.scl_wait_us = 0    
 	};
 	
-	esp_err_t dev_error_msg = 0;
+	esp_err_t master_dev_error_msg = 0;
+	esp_err_t trans_error_msg = 0;
+	esp_err_t rec_error_msg = 0;
 	
 	if (master_dev_handle==NULL){
-		dev_error_msg = i2c_master_bus_add_device(
+		master_dev_error_msg = i2c_master_bus_add_device(
 			master_bus_handle,
 			 &device_config,
 			  &master_dev_handle
 		  );
-		ESP_LOGI(Tag,"Hall I2C Device Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);	
+		ESP_LOGI(
+			Tag,
+			"Hall I2C Device Status: %s (0x%x)",
+		 esp_err_to_name(master_dev_error_msg),
+		  master_dev_error_msg
+	  );	
 	}
+	else{return;}
 	
 	uint8_t hall_device_transmit_1[]={HALL_DEVICE_REG_1,HALL_DEVICE_REG_1_OUT};
-	uint8_t hall_write_device_1_byte={0};
-	dev_error_msg = i2c_master_transmit(master_dev_handle,
+	
+	trans_error_msg = i2c_master_transmit(master_dev_handle,
 		 hall_device_transmit_1,
-		  hall_write_device_1_byte,
+		  sizeof(hall_device_transmit_1),
 		  HALL_XFER_TIMEOUT_MS 
 	 );	
-	 ESP_LOGI(Tag,"Hall I2C Device Transmit [1] Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);	
-	
+	 ESP_LOGI(
+		Tag,
+		"Hall I2C Device Transmit [1] Status: Error - %s (0x%x) | Write Hex - (0x%02X)",
+		 esp_err_to_name(trans_error_msg),
+		  trans_error_msg,
+		   hall_device_transmit_1[1]
+	   );	
+
 	uint8_t hall_sensor_transmit_1[]={HALL_SENSOR_REG_1,HALL_SENSOR_REG_1_OUT};
-	uint8_t hall_write_sensor_1_byte={0};
-	dev_error_msg = i2c_master_transmit(master_dev_handle,
-		 hall_sensor_transmit_1,
-		  hall_write_sensor_1_byte,
-		  HALL_XFER_TIMEOUT_MS 
-	);
-	ESP_LOGI(Tag,"Hall I2C Sensor Transmit [1] Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);
-	
-	uint8_t hall_sensor_transmit_2[]={HALL_SENSOR_REG_2,HALL_SENSOR_REG_2_OUT};
-	uint8_t hall_write_sensor_2_byte={0};
-	dev_error_msg = i2c_master_transmit(master_dev_handle,
-		 hall_sensor_transmit_2,
-		  hall_write_sensor_2_byte,
-		  HALL_XFER_TIMEOUT_MS 
-	);
-	ESP_LOGI(Tag,"Hall I2C Sensor Transmit [2] Receive Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);
-	
-	uint8_t hall_int_transmit[]={HALL_INT_REG,HALL_INT_REG_OUT};
-	uint8_t hall_write_int_byte={0};
-	  dev_error_msg = i2c_master_transmit(master_dev_handle,
-	  	 hall_int_transmit,
-	  	  hall_write_int_byte,
-	  	  HALL_XFER_TIMEOUT_MS 
-	  );
-	  ESP_LOGI(Tag,"Hall I2C INT Transmit Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);
-	    
-	  uint8_t hall_device_transmit_2[]={HALL_DEVICE_REG_2,HALL_DEVICE_REG_2_OUT};
-	  uint8_t hall_write_device_2_byte={0};
-	  dev_error_msg = i2c_master_transmit(master_dev_handle,
-	   hall_device_transmit_2,
-	    hall_write_device_2_byte,
-	    HALL_XFER_TIMEOUT_MS 
-	  );
-	  ESP_LOGI(Tag,"Hall I2C Device Transmit [2] Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);
-	  
-	  uint8_t hall_read_buf_device_1={0};
-	  uint8_t hall_read_device_1_byte={0};
-	  dev_error_msg = i2c_master_transmit_receive(
-		master_dev_handle,
-		hall_device_transmit_1,
-		 sizeof(hall_device_transmit_1),
-		 &hall_read_buf_device_1,
-		 hall_read_device_1_byte,
-	  	   HALL_XFER_TIMEOUT_MS
-	   );
-	   ESP_LOGI(Tag,"Hall I2C Device Transmit [1] Receive Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);
-	
-	   uint8_t hall_read_buf_sensor_1={0};
-	   uint8_t hall_read_sensor_1_byte={0};
-	dev_error_msg = i2c_master_transmit_receive(
-	master_dev_handle,
+	trans_error_msg = i2c_master_transmit(master_dev_handle,
 		 hall_sensor_transmit_1,
 		  sizeof(hall_sensor_transmit_1),
-		  &hall_read_buf_sensor_1,
-		  hall_read_sensor_1_byte,
-		   HALL_XFER_TIMEOUT_MS
+		  HALL_XFER_TIMEOUT_MS 
 	);
-	ESP_LOGI(Tag,"Hall I2C Sensor Transmit [1] Receive Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);	
+	ESP_LOGI(
+		Tag,
+		"Hall I2C Sensor Transmit [1] Status: Error - %s (0x%x) | Write Hex - (0x%02X)",
+		 esp_err_to_name(trans_error_msg),
+		  trans_error_msg,
+		   hall_sensor_transmit_1[1]
+	   );	
 
-	uint8_t hall_read_buf_sensor_2={0};
-	uint8_t hall_read_sensor_2_byte={0};
-	dev_error_msg = i2c_master_transmit_receive(
-	master_dev_handle,
+	uint8_t hall_sensor_transmit_2[]={HALL_SENSOR_REG_2,HALL_SENSOR_REG_2_OUT};
+	trans_error_msg = i2c_master_transmit(master_dev_handle,
 		 hall_sensor_transmit_2,
 		  sizeof(hall_sensor_transmit_2),
+		  HALL_XFER_TIMEOUT_MS 
+	);
+	ESP_LOGI(
+		Tag,
+		"Hall I2C Sensor Transmit [2] Status: Error - %s (0x%x) | Write Hex - (0x%02X)",
+		 esp_err_to_name(trans_error_msg),
+		  trans_error_msg,
+		   hall_sensor_transmit_2[1]
+	   );	
+	
+	uint8_t hall_int_transmit[]={HALL_INT_REG,HALL_INT_REG_OUT};
+	  trans_error_msg = i2c_master_transmit(master_dev_handle,
+	  	 hall_int_transmit,
+	  	  sizeof(hall_int_transmit),
+	  	  HALL_XFER_TIMEOUT_MS 
+	  );
+	  ESP_LOGI(
+		Tag,
+		"Hall I2C INT Transmit Status: Error - %s (0x%x) | Write Hex - (0x%02X)",
+		 esp_err_to_name(trans_error_msg),
+		  trans_error_msg,
+		   hall_int_transmit[1]
+	   );
+  	    
+	
+
+	  esp_err_t rx_tx_compare_status = ESP_OK;	  
+	  uint8_t hall_read_buf_device_1={0};
+	  rec_error_msg = i2c_master_transmit_receive(
+		master_dev_handle,
+		hall_device_transmit_1,
+		 sizeof(hall_device_transmit_1[0]),
+		 &hall_read_buf_device_1,
+		 sizeof(hall_read_buf_device_1),
+	  	   HALL_XFER_TIMEOUT_MS
+	   );
+	   ESP_LOGI(
+		Tag,
+		"Hall I2C Device Transmit [1] Status: Error - %s (0x%x) | Write Hex - (0x%02X) | Read Hex - (0x%02X) ",
+		 esp_err_to_name(rec_error_msg),
+		  rec_error_msg,
+		   hall_device_transmit_1[1],
+		    hall_read_buf_device_1
+		);	
+	if (rec_error_msg==ESP_OK){
+		if (hall_device_transmit_1[1]!=hall_read_buf_device_1){	
+			rx_tx_compare_status = ESP_FAIL;
+			ESP_ERROR_CHECK_WITHOUT_ABORT(rx_tx_compare_status);
+		}
+	}
+
+	uint8_t hall_read_buf_sensor_1={0};
+	rec_error_msg = i2c_master_transmit_receive(
+	master_dev_handle,
+		 hall_sensor_transmit_1,
+		  sizeof(hall_sensor_transmit_1[0]),
+		  &hall_read_buf_sensor_1,
+		  sizeof(hall_read_buf_sensor_1),
+		   HALL_XFER_TIMEOUT_MS
+	);
+	ESP_LOGI(
+		Tag,
+		"Hall I2C Sensor Transmit [1] Status: Error - %s (0x%x) | Write Hex - (0x%02X) | Read Hex - (0x%02X) ",
+		 esp_err_to_name(rec_error_msg),
+		  rec_error_msg,
+		   hall_sensor_transmit_1[1],
+		    hall_read_buf_sensor_1
+		);	
+	rx_tx_compare_status = ESP_OK;
+	if (rec_error_msg==ESP_OK){
+		if (hall_sensor_transmit_1[1]!=hall_read_buf_sensor_1){	
+			rx_tx_compare_status = ESP_FAIL;
+			ESP_ERROR_CHECK_WITHOUT_ABORT(rx_tx_compare_status);
+		}
+	}
+		
+	uint8_t hall_read_buf_sensor_2={0};
+	rec_error_msg = i2c_master_transmit_receive(
+	master_dev_handle,
+		 hall_sensor_transmit_2,
+		  sizeof(hall_sensor_transmit_2[0]),
 		  &hall_read_buf_sensor_2,
-		  hall_read_sensor_2_byte,
+		  sizeof(hall_read_buf_sensor_2),
 		   HALL_XFER_TIMEOUT_MS
 	);	
-	ESP_LOGI(Tag,"Hall I2C Sensor Transmit [2] Receive Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);			 
+	ESP_LOGI(
+		Tag,
+		"Hall I2C Sensor Transmit [2] Status: Error - %s (0x%x) | Write Hex - (0x%02X) | Read Hex - (0x%02X) ",
+		 esp_err_to_name(rec_error_msg),
+		  rec_error_msg,
+		   hall_sensor_transmit_2[1],
+		    hall_read_buf_sensor_2
+		);
+		rx_tx_compare_status = ESP_OK;	
+		if (rec_error_msg==ESP_OK){
+			if (hall_sensor_transmit_2[1]!=hall_read_buf_sensor_2){	
+				rx_tx_compare_status = ESP_FAIL;
+				ESP_ERROR_CHECK_WITHOUT_ABORT(rx_tx_compare_status);
+			}
+		}	 
 
 	uint8_t hall_read_buf_int={0};
-	uint8_t hall_read_int_byte={0};
-	dev_error_msg = i2c_master_transmit_receive(
+	rec_error_msg = i2c_master_transmit_receive(
 	master_dev_handle,
 		 hall_int_transmit,
-		  sizeof(hall_int_transmit),
+		  sizeof(hall_int_transmit[0]),
 		  &hall_read_buf_int,
-		  hall_read_int_byte,
+		  sizeof(hall_read_buf_int),
 		   HALL_XFER_TIMEOUT_MS
 	 );
-	 ESP_LOGI(Tag,"Hall I2C INT Transmit Receive Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);	
+	 ESP_LOGI(
+		Tag,
+		"Hall I2C INT Transmit Status: Error - %s (0x%x) | Write Hex - (0x%02X) | Read Hex - (0x%02X) ",
+		 esp_err_to_name(rec_error_msg),
+		  rec_error_msg,
+		   hall_int_transmit[1],
+		    hall_read_buf_int
+		);
+		rx_tx_compare_status = ESP_OK;
+		if (rec_error_msg==ESP_OK){
+			if (hall_int_transmit[1]!=hall_read_buf_int){	
+				rx_tx_compare_status = ESP_FAIL;
+				ESP_ERROR_CHECK_WITHOUT_ABORT(rx_tx_compare_status);
+			}
+		}
 	
-	 uint8_t hall_read_buf_device_2={0};
-	 uint8_t hall_read_device_2_byte={0};
-	dev_error_msg = i2c_master_transmit_receive(
+	uint8_t hall_device_transmit_2[]={HALL_DEVICE_REG_2,HALL_DEVICE_REG_2_OUT};
+	trans_error_msg = i2c_master_transmit(master_dev_handle,
+	 hall_device_transmit_2,
+	  sizeof(hall_device_transmit_2),
+	  HALL_XFER_TIMEOUT_MS 
+	);
+	ESP_LOGI(
+	Tag,
+	"Hall I2C Device Transmit [2] Status: Error - %s (0x%x) | Write Hex - (0x%02X)",
+	 esp_err_to_name(trans_error_msg),
+	  trans_error_msg,
+	   hall_device_transmit_2[1]
+	 );
+		 
+	uint8_t hall_read_buf_device_2={0};
+	rec_error_msg = i2c_master_transmit_receive(
 	master_dev_handle,
 		 hall_device_transmit_2,
-		  sizeof(hall_device_transmit_2),
+		  sizeof(hall_device_transmit_2[0]),
 		  &hall_read_buf_device_2,
-		  hall_read_device_2_byte,
+		  sizeof(hall_read_buf_device_2),
 		   HALL_XFER_TIMEOUT_MS
 	 );
-	 ESP_LOGI(Tag,"Hall I2C Device Transmit [2] Receive Status: %s (0x%x)\n", esp_err_to_name(dev_error_msg), dev_error_msg);	
+	 ESP_LOGI(
+		Tag,
+		"Hall I2C Device Transmit [2] Status: Error - %s (0x%x) | Write Hex - (0x%02X) | Read Hex - (0x%02X) ",
+		 esp_err_to_name(rec_error_msg),
+		  rec_error_msg,
+		   hall_device_transmit_2[1],
+		    hall_read_buf_device_2
+		);	
+		rx_tx_compare_status = ESP_OK;
+		if (rec_error_msg==ESP_OK){
+			if (hall_device_transmit_2[1]!=hall_read_buf_device_2){	
+				rx_tx_compare_status = ESP_FAIL;
+				ESP_ERROR_CHECK_WITHOUT_ABORT(rx_tx_compare_status);
+			}
+		}
+		
+	
+	if (hall_task_t == NULL){
+		xTaskCreatePinnedToCore(hall_task,
+			 "Hall Task",
+			  3072,
+			   NULL,
+			    3,
+				 &hall_task_t,
+				 1
+			 );
+	}
+	gpio_isr_handler_add(hall_intr, hall_isr_handler, NULL);
 
 }
-
-  
-
