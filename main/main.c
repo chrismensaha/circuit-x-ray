@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <sys/unistd.h>
 #include <unistd.h>
 
@@ -31,12 +32,12 @@
 
 #ifndef HALL_DEVICE_REG_2
 #define HALL_DEVICE_REG_2 0x01
-#define HALL_DEVICE_REG_2_OUT 0x02
+#define HALL_DEVICE_REG_2_OUT 0x03
 #endif
 
 #ifndef HALL_SENSOR_REG_1
 #define HALL_SENSOR_REG_1 0x02
-#define HALL_SENSOR_REG_1_OUT 0x70
+#define HALL_SENSOR_REG_1_OUT 0x77
 #endif
 
 #ifndef HALL_SENSOR_REG_2
@@ -50,8 +51,13 @@
 #endif
 
 #ifndef MAX_CFG_COUNT 
-#define MAX_CFG_COUNT sizeof(config_arr) / sizeof(config_arr[0])
+#define MAX_CFG_COUNT (sizeof(config_arr) / sizeof(config_arr[0]))
 #endif
+
+#define HALL_RANGE_LOW 133.0f
+#define HALL_RANGE_HIGH 266.0f
+#define MEASURE_START 0x12	
+#define MAGNETOMETER_RANGE_FLOAT 32768.0f
 
 typedef struct hall_data_s{
 	uint8_t reg;
@@ -72,7 +78,7 @@ static const hall_data_t config_arr[] = {
 static esp_err_t hall_rx_tx_handler(const hall_data_t* cfg, const size_t cfg_count,
 	i2c_master_dev_handle_t i2c_dev, int xfer_timeout_ms){	
 		if (cfg==NULL || cfg_count==0 || i2c_dev == NULL || xfer_timeout_ms<0) return ESP_ERR_INVALID_ARG;
-		esp_err_t error_msg = 0;
+		esp_err_t error_msg = ESP_OK;
 		for (size_t i=0;i<cfg_count;i++){
 			uint8_t tx_buf[] = {cfg[i].reg, cfg[i].val};
 			error_msg = i2c_master_transmit(i2c_dev,
@@ -121,9 +127,9 @@ static esp_err_t hall_rx_tx_handler(const hall_data_t* cfg, const size_t cfg_cou
 		return ESP_OK;
 }
 
-TaskHandle_t hall_task_t = NULL;
-i2c_master_bus_handle_t master_bus_handle = NULL;
-i2c_master_dev_handle_t master_dev_handle = NULL;
+static TaskHandle_t hall_task_t = NULL;
+static i2c_master_bus_handle_t master_bus_handle = NULL;
+static i2c_master_dev_handle_t master_dev_handle = NULL;
 
 typedef enum {
 	hall_intr = GPIO_NUM_5,
@@ -158,8 +164,7 @@ typedef struct milli_convert_s{
 	int16_t rz;
 }milli_convert_t;
 
-#define MAGNETOMETER_RANGE_FLOAT 32768.0f
-static esp_err_t bit_to_millit(const uint8_t* buf, milli_convert_t* convert_data, int data_len, float xy_range, float z_range){
+static esp_err_t bit_to_millit(const uint8_t* buf, milli_convert_t* convert_data, float xy_range, float z_range){
 	if (buf == NULL || convert_data == NULL) return ESP_ERR_INVALID_ARG;
 	convert_data->rx = (int16_t)(((uint16_t)buf[0] << 8) | buf[1]);
 	convert_data->ry = (int16_t)(((uint16_t)buf[2] << 8) | buf[3]);
@@ -171,24 +176,38 @@ static esp_err_t bit_to_millit(const uint8_t* buf, milli_convert_t* convert_data
 }
 
 static void hall_task(void* pvParameters){
+	if (pvParameters==NULL) {
+		ESP_LOGE(
+		Tag, 
+		"Hall Task pvParameters Status: %s (0x%x)",
+		esp_err_to_name(ESP_ERR_INVALID_ARG),
+		ESP_ERR_INVALID_ARG
+		);
+		hall_task_t = NULL;
+		abort();
+	}
 	i2c_master_dev_handle_t i2c_dev = (i2c_master_dev_handle_t)pvParameters;
 	uint32_t notif_val = 0;
 	esp_err_t error_msg = ESP_OK;
 	milli_convert_t convert_data = {0};
 	for(;;){
-		notif_val = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
-		if (notif_val>0){ 
+		vTaskDelay(pdMS_TO_TICKS(100));
+		uint8_t write_buf = 0x80;
+		 error_msg = i2c_master_transmit(
+			i2c_dev,
+			&write_buf,
+			sizeof(write_buf),
+		  	 HALL_XFER_TIMEOUT_MS
+		 	);
 			ESP_LOGI(
-			Tag,
-			"Hall Task Notify Status: %s (0x%x)",
-			 esp_err_to_name(error_msg),
-			  error_msg
-			);	
-			#define HALL_RANGE_LOW 133.0f
-			#define HALL_RANGE_HIGH 266.0f
-			#define MEASURE_START 0x12	
-			#define MAGNETOMETER_DATA_LEN 6		
-			uint8_t write_buf = MEASURE_START;
+				Tag,
+				"Hall Task TX Status: %s (0x%x)",
+			 	esp_err_to_name(error_msg),
+			  	error_msg
+			);	   
+		notif_val = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
+		if (notif_val>0){ 		
+			write_buf = MEASURE_START;
 			uint8_t rx_buf[6] = {0};
 			 error_msg = i2c_master_transmit_receive(
 	 			i2c_dev,
@@ -197,20 +216,34 @@ static void hall_task(void* pvParameters){
 	 			 rx_buf,
 	 			 sizeof(rx_buf),
 	 		  	 HALL_XFER_TIMEOUT_MS
-			 		   );	
-			bit_to_millit(rx_buf,
-				 &convert_data,
-				  MAGNETOMETER_DATA_LEN,
-				   HALL_RANGE_LOW,
-				    HALL_RANGE_LOW
+			 		   );							
+				ESP_LOGI(
+					Tag,
+					"Hall Task RX TX Status: %s (0x%x)",
+				 	esp_err_to_name(error_msg),
+				  	error_msg
 				);
-			
-				
-						
+				if (error_msg == ESP_OK){
+					bit_to_millit(rx_buf,
+						 &convert_data,
+						   HALL_RANGE_LOW,
+						    HALL_RANGE_LOW
+					);
+					ESP_LOGI(
+					Tag,
+						"\nBit To Millitesla Output: [ rx = %d, ry = %d, rz = %d ], [bx = %.2f, by = %.2f, bz = %.2f]",
+						convert_data.rx,
+						convert_data.ry,
+						convert_data.rz,
+						convert_data.bx,
+						convert_data.by,
+						convert_data.bz
+					);					
+				}								
 			}
 		else{
-			error_msg = ESP_ERR_INVALID_RESPONSE;		
-			ESP_LOGI(
+			error_msg = ESP_ERR_TIMEOUT;		
+			ESP_LOGE(
 			Tag,
 				"Hall Task Notify Status: %s (0x%x)",
 				esp_err_to_name(error_msg),
@@ -219,6 +252,7 @@ static void hall_task(void* pvParameters){
 		}
 	}
 }
+
 static void IRAM_ATTR hall_isr_handler(void* pvParameters){
 	BaseType_t pxhigher_priority_task_woken = pdFALSE;
 	if (hall_task_t != NULL){		
@@ -359,7 +393,7 @@ void app_main(void){
 	error_msg = gpio_isr_handler_add(hall_intr, hall_isr_handler, NULL);
 	ESP_LOGI(
 		Tag,
-		"Master Bus Status: %s (0x%x)",
+		"GPIO ISR Handler Status: %s (0x%x)",
 		 esp_err_to_name(error_msg),
 		  error_msg
 	  );
