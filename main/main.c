@@ -120,7 +120,6 @@ static esp_err_t hall_rx_tx_handler(const hall_data_t* cfg, const size_t cfg_cou
 					}		
 		return ESP_OK;
 }
- 
 
 TaskHandle_t hall_task_t = NULL;
 i2c_master_bus_handle_t master_bus_handle = NULL;
@@ -150,17 +149,76 @@ static void xBlink(void* pvParameters){
 	}
 }
 
-static void hall_task(void* pvParameters){
-	uint32_t notif_val = 0;
-	for(;;){
-		notif_val = (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100))>0) ?
-		ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100)) : 0xFF;
-		
-		
-		
-	}
+typedef struct milli_convert_s{
+	float bx;
+	float by;
+	float bz;
+	int16_t rx;
+	int16_t ry;
+	int16_t rz;
+}milli_convert_t;
+
+#define MAGNETOMETER_RANGE_FLOAT 32768.0f
+static esp_err_t bit_to_millit(const uint8_t* buf, milli_convert_t* convert_data, int data_len, float xy_range, float z_range){
+	if (buf == NULL || convert_data == NULL) return ESP_ERR_INVALID_ARG;
+	convert_data->rx = (int16_t)(((uint16_t)buf[0] << 8) | buf[1]);
+	convert_data->ry = (int16_t)(((uint16_t)buf[2] << 8) | buf[3]);
+	convert_data->rz = (int16_t)(((uint16_t)buf[4] << 8) | buf[5]);
+	convert_data->bx = (convert_data->rx / MAGNETOMETER_RANGE_FLOAT) * xy_range;
+	convert_data->by = (convert_data->ry / MAGNETOMETER_RANGE_FLOAT) * xy_range;
+	convert_data->bz = (convert_data->rz / MAGNETOMETER_RANGE_FLOAT) * z_range;	
+	return ESP_OK;
 }
 
+static void hall_task(void* pvParameters){
+	i2c_master_dev_handle_t i2c_dev = (i2c_master_dev_handle_t)pvParameters;
+	uint32_t notif_val = 0;
+	esp_err_t error_msg = ESP_OK;
+	milli_convert_t convert_data = {0};
+	for(;;){
+		notif_val = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
+		if (notif_val>0){ 
+			ESP_LOGI(
+			Tag,
+			"Hall Task Notify Status: %s (0x%x)",
+			 esp_err_to_name(error_msg),
+			  error_msg
+			);	
+			#define HALL_RANGE_LOW 133.0f
+			#define HALL_RANGE_HIGH 266.0f
+			#define MEASURE_START 0x12	
+			#define MAGNETOMETER_DATA_LEN 6		
+			uint8_t write_buf = MEASURE_START;
+			uint8_t rx_buf[6] = {0};
+			 error_msg = i2c_master_transmit_receive(
+	 			i2c_dev,
+	 			&write_buf,
+	 			sizeof(write_buf),
+	 			 rx_buf,
+	 			 sizeof(rx_buf),
+	 		  	 HALL_XFER_TIMEOUT_MS
+			 		   );	
+			bit_to_millit(rx_buf,
+				 &convert_data,
+				  MAGNETOMETER_DATA_LEN,
+				   HALL_RANGE_LOW,
+				    HALL_RANGE_LOW
+				);
+			
+				
+						
+			}
+		else{
+			error_msg = ESP_ERR_INVALID_RESPONSE;		
+			ESP_LOGI(
+			Tag,
+				"Hall Task Notify Status: %s (0x%x)",
+				esp_err_to_name(error_msg),
+				error_msg
+	  		);
+		}
+	}
+}
 static void IRAM_ATTR hall_isr_handler(void* pvParameters){
 	BaseType_t pxhigher_priority_task_woken = pdFALSE;
 	if (hall_task_t != NULL){		
@@ -191,7 +249,7 @@ void app_main(void){
 	error_msg = gpio_config(&EXTERNAL_LED_CONFIG);
 	ESP_LOGI(
 		Tag,
-		"Master Bus Status: %s (0x%x)",
+		"Led GPIO Status: %s (0x%x)",
 		 esp_err_to_name(error_msg),
 		  error_msg
 	  );
@@ -200,7 +258,7 @@ void app_main(void){
 	error_msg = gpio_config(&HALL_INTR_CONFIG);
 		ESP_LOGI(
 		Tag,
-		"Master Bus Status: %s (0x%x)",
+		"Hall INT GPIO Status: %s (0x%x)",
 		 esp_err_to_name(error_msg),
 		  error_msg
 	  );
@@ -209,21 +267,21 @@ void app_main(void){
 	error_msg = gpio_install_isr_service(0);
 	ESP_LOGI(
 		Tag,
-		"Master Bus Status: %s (0x%x)",
+		"Hall ISR Install Status: %s (0x%x)",
 		 esp_err_to_name(error_msg),
 		  error_msg
 	  );
 	if (error_msg != ESP_OK) {return;}
 
-	 xTaskCreatePinnedToCore(
+	 if (xTaskCreatePinnedToCore(
 		xBlink,
 		 "Blink Led",
-		  2048,
+		  3072,
 		   (void*)(uintptr_t)external_led_pin,
 		    1,
 			 NULL,
 			 0			 
-	);
+		) != pdPASS ) {return;}
 
 	i2c_master_bus_config_t master_bus_config = {	
 		.i2c_port = I2C_NUM_0,
@@ -233,8 +291,7 @@ void app_main(void){
 	    .glitch_ignore_cnt = 7,         
 	    .intr_priority  = 0                 	    
 	};
-	
-	
+		
 	if (master_bus_handle==NULL){
 		error_msg = i2c_new_master_bus(
 			&master_bus_config,
@@ -272,36 +329,39 @@ void app_main(void){
   		if (error_msg != ESP_OK) {return;}
   	}
 	else{return;}
-
-	if (master_dev_handle == NULL)	{
-		error_msg = hall_rx_tx_handler(
-			config_arr,
-			 MAX_CFG_COUNT,
-			  master_dev_handle,
-			   HALL_XFER_TIMEOUT_MS
-		   );
-		ESP_LOGI(
-			Tag,
-			"Hall RX TX Handler Status: %s (0x%x)",
-		 	esp_err_to_name(error_msg),
-		  	error_msg
-	  	);
-		if (error_msg != ESP_OK) {return;}
-	}
-	else{return;}	
+	
+	error_msg = hall_rx_tx_handler(
+		config_arr,
+		 MAX_CFG_COUNT,
+		  master_dev_handle,
+		   HALL_XFER_TIMEOUT_MS
+	   );
+	ESP_LOGI(
+		Tag,
+		"Hall RX TX Handler Status: %s (0x%x)",
+	 	esp_err_to_name(error_msg),
+	  	error_msg
+  	);
+	if (error_msg != ESP_OK) {return;}	
 		
 	if (hall_task_t == NULL){
-		xTaskCreatePinnedToCore(hall_task,
+		if (xTaskCreatePinnedToCore(hall_task,
 			 "Hall Task",
 			  3072,
-			   NULL,
+			   (void*)master_dev_handle,
 			    3,
 				 &hall_task_t,
 				 1
-			 );
+			 ) != pdPASS ) {return;}
 	}
+	else{return;}
 	
 	error_msg = gpio_isr_handler_add(hall_intr, hall_isr_handler, NULL);
-
-
+	ESP_LOGI(
+		Tag,
+		"Master Bus Status: %s (0x%x)",
+		 esp_err_to_name(error_msg),
+		  error_msg
+	  );
+	if (error_msg != ESP_OK) {return;}
 }
