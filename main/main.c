@@ -26,7 +26,7 @@
 
 #ifndef HALL_DEVICE_REG_1
 #define HALL_DEVICE_REG_1 0x00
-#define HALL_DEVICE_REG_1_OUT 0x00
+#define HALL_DEVICE_REG_1_OUT 0x14
 #endif
 
 #ifndef HALL_DEVICE_REG_2
@@ -193,10 +193,10 @@ static void hall_task(void* pvParameters){
 	for(;;){
 		vTaskDelay(pdMS_TO_TICKS(100));
 		ulTaskNotifyTake(pdTRUE, 0);
-		uint8_t write_buf = WRITE_BUF_START;
+		uint8_t write_buf[] = {WRITE_BUF_START,HALL_DEVICE_REG_1_OUT} ;
 		 error_msg = i2c_master_transmit(
 			i2c_dev,
-			&write_buf,
+			write_buf,
 			sizeof(write_buf),
 		  	 HALL_XFER_TIMEOUT_MS
 		 	);
@@ -210,14 +210,15 @@ static void hall_task(void* pvParameters){
 			);
 			continue;	
 		}
+		
 		notif_val = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));	
 		if (notif_val>0){ 		
-			write_buf = MEASURE_START;
+			write_buf[0] = MEASURE_START;
 			uint8_t rx_buf[6] = {0};
 			 error_msg = i2c_master_transmit_receive(
 	 			i2c_dev,
-	 			&write_buf,
-	 			sizeof(write_buf),
+	 			&write_buf[0],
+	 			1,
 	 			 rx_buf,
 	 			 sizeof(rx_buf),
 	 		  	 HALL_XFER_TIMEOUT_MS
@@ -354,7 +355,7 @@ void app_main(void){
 	i2c_device_config_t device_config = {
 		.dev_addr_length = I2C_ADDR_BIT_LEN_7,       
 		.device_address = 0x35,      
-		.scl_speed_hz = 400000,                
+		.scl_speed_hz = 100000,                
 		.scl_wait_us = 0    
 	};
 			
