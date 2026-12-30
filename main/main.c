@@ -1,6 +1,5 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#include <freertos/queue.h>
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/i2c_types.h"
@@ -32,12 +31,12 @@
 
 #ifndef HALL_DEVICE_REG_2
 #define HALL_DEVICE_REG_2 0x01
-#define HALL_DEVICE_REG_2_OUT 0x03
+#define HALL_DEVICE_REG_2_OUT 0x00
 #endif
 
 #ifndef HALL_SENSOR_REG_1
 #define HALL_SENSOR_REG_1 0x02
-#define HALL_SENSOR_REG_1_OUT 0x77
+#define HALL_SENSOR_REG_1_OUT 0x70
 #endif
 
 #ifndef HALL_SENSOR_REG_2
@@ -58,6 +57,7 @@
 #define HALL_RANGE_HIGH 266.0f
 #define MEASURE_START 0x12	
 #define MAGNETOMETER_RANGE_FLOAT 32768.0f
+#define WRITE_BUF_START 0x80
 
 typedef struct hall_data_s{
 	uint8_t reg;
@@ -192,20 +192,25 @@ static void hall_task(void* pvParameters){
 	milli_convert_t convert_data = {0};
 	for(;;){
 		vTaskDelay(pdMS_TO_TICKS(100));
-		uint8_t write_buf = 0x80;
+		ulTaskNotifyTake(pdTRUE, 0);
+		uint8_t write_buf = WRITE_BUF_START;
 		 error_msg = i2c_master_transmit(
 			i2c_dev,
 			&write_buf,
 			sizeof(write_buf),
 		  	 HALL_XFER_TIMEOUT_MS
 		 	);
-			ESP_LOGI(
+
+		if (error_msg != ESP_OK){
+			ESP_LOGE(
 				Tag,
 				"Hall Task TX Status: %s (0x%x)",
 			 	esp_err_to_name(error_msg),
 			  	error_msg
-			);	   
-		notif_val = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
+			);
+			continue;	
+		}
+		notif_val = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));	
 		if (notif_val>0){ 		
 			write_buf = MEASURE_START;
 			uint8_t rx_buf[6] = {0};
@@ -216,29 +221,34 @@ static void hall_task(void* pvParameters){
 	 			 rx_buf,
 	 			 sizeof(rx_buf),
 	 		  	 HALL_XFER_TIMEOUT_MS
-			 		   );							
-				ESP_LOGI(
-					Tag,
-					"Hall Task RX TX Status: %s (0x%x)",
-				 	esp_err_to_name(error_msg),
-				  	error_msg
-				);
+			 	);							
+					   
 				if (error_msg == ESP_OK){
-					bit_to_millit(rx_buf,
+					error_msg = bit_to_millit(rx_buf,
 						 &convert_data,
 						   HALL_RANGE_LOW,
 						    HALL_RANGE_LOW
 					);
-					ESP_LOGI(
-					Tag,
-						"\nBit To Millitesla Output: [ rx = %d, ry = %d, rz = %d ], [bx = %.2f, by = %.2f, bz = %.2f]",
-						convert_data.rx,
-						convert_data.ry,
-						convert_data.rz,
-						convert_data.bx,
-						convert_data.by,
-						convert_data.bz
-					);					
+					if (error_msg == ESP_OK){
+						ESP_LOGI(
+						Tag,
+							"Bit To Millitesla Output: [ rx = %d, ry = %d, rz = %d ], [bx = %.2f, by = %.2f, bz = %.2f]",
+							convert_data.rx,
+							convert_data.ry,
+							convert_data.rz,
+							convert_data.bx,
+							convert_data.by,
+							convert_data.bz
+							);	
+						}				
+					}
+				else{
+					ESP_LOGE(
+						Tag,
+						"Hall Task RX TX Status: %s (0x%x)",
+					 	esp_err_to_name(error_msg),
+					  	error_msg
+					);
 				}								
 			}
 		else{
@@ -381,7 +391,7 @@ void app_main(void){
 	if (hall_task_t == NULL){
 		if (xTaskCreatePinnedToCore(hall_task,
 			 "Hall Task",
-			  3072,
+			  4096,
 			   (void*)master_dev_handle,
 			    3,
 				 &hall_task_t,
